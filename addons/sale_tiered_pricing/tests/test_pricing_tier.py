@@ -99,6 +99,47 @@ class TestPricingTier(TransactionCase):
         self.tier_50.discount_percent = 20.0
         self.assertEqual(line.discount, 20.0)
 
+    def _confirm(self, order):
+        order.action_confirm()
+        # End of the confirming request: Odoo computes stored fields lazily, so without this the
+        # line's discount is still pending and would be computed after the tier edit below, from
+        # the new value. In the UI every request ends with a flush.
+        self.env.flush_all()
+
+    def test_editing_tier_discount_percent_keeps_confirmed_orders(self):
+        # Changing the ladder must never re-price an order the customer already accepted.
+        order, line = self._create_order(60)
+        self._confirm(order)
+        self.assertEqual(line.discount, 15.0)
+        self.tier_50.discount_percent = 20.0
+        self.assertEqual(line.discount, 15.0)
+
+    def test_deleting_tier_keeps_discount_on_confirmed_orders(self):
+        order, line = self._create_order(60)
+        self._confirm(order)
+        self.tier_50.unlink()
+        self.assertFalse(line.tier_id)
+        self.assertEqual(line.discount, 15.0)
+
+    def test_deleting_tier_rematches_draft_lines(self):
+        _, line = self._create_order(60)
+        self.tier_50.unlink()
+        self.assertEqual(line.tier_id, self.tier_10)
+        self.assertEqual(line.discount, 5.0)
+
+    def test_section_lines_never_match_a_tier(self):
+        # A section has quantity 0, so a tier starting at 0 would otherwise match it.
+        self.env["sale.pricing.tier"].create(
+            {"name": "Any quantity", "min_qty": 0, "discount_percent": 2}
+        )
+        order, line = self._create_order(1)
+        section = self.env["sale.order.line"].create(
+            {"order_id": order.id, "display_type": "line_section", "name": "Section"}
+        )
+        self.assertEqual(line.discount, 2.0)
+        self.assertFalse(section.tier_id)
+        self.assertEqual(section.discount, 0.0)
+
     def test_multiple_lines_match_independent_tiers(self):
         order = self.env["sale.order"].create({"partner_id": self.partner.id})
         line_a = self.env["sale.order.line"].create(
